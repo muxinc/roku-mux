@@ -10,6 +10,7 @@ Function TestSuite__VideoStateHandling() as Object
   this.addTest("VideoStateHandling seek backwards", TestCase__MuxAnalytics_VideoStateHandling_SeekingBackwards)
   this.addTest("VideoStateHandling seek forwards into buffering", TestCase__MuxAnalytics_VideoStateHandling_SeekingForwardsIntoBuffering)
   this.addTest("VideoStateHandling seek forwards into playback", TestCase__MuxAnalytics_VideoStateHandling_SeekingForwardsIntoPlayback)
+  this.addTest("VideoStateHandling buffering after a seek request", TestCase__MuxAnalytics_VideoStateHandling_BufferingAfterSeekRequest)
 
   return this
 End Function
@@ -151,7 +152,7 @@ Function TestCase__MuxAnalytics_VideoStateHandling_SeekingForwardsIntoBuffering(
   for i = 0 To m.SUT._eventQueue.count() - 1 Step 1
     result.push(m.SUT._eventQueue[i].event)
   end for
-  return m._ourAssert(result, ["rebufferstart", "rebufferend", "playing", "pause", "seeking", "rebufferstart", "rebufferend", "seeked", "play", "playing"])
+  return m._ourAssert(result, ["rebufferstart", "rebufferend", "playing", "pause", "seeking", "seeked", "play", "playing"])
 End Function
 
 ' Test seeking forwards into already buffered region
@@ -179,4 +180,25 @@ Function TestCase__MuxAnalytics_VideoStateHandling_SeekingForwardsIntoPlayback()
     result.push(m.SUT._eventQueue[i].event)
   end for
   return m._ourAssert(result, ["rebufferstart", "rebufferend", "playing", "seeking", "seeked", "play", "playing"])
+End Function
+
+' Buffering after the app sets video.seek is seek latency, not a rebuffer
+Function TestCase__MuxAnalytics_VideoStateHandling_BufferingAfterSeekRequest() as String
+  ' GIVEN
+  m.SUT._eventQueue = []
+  m.SUT._seekThreshold = 5
+  m.SUT.debugEvents = "none"
+  m.SUT._Flag_atLeastOnePlayEventForContent = true
+  m.SUT._Flag_lastReportedPosition = 2
+  m.SUT._playerPlayheadTime = 2
+  ' WHEN
+  m.SUT._seekRequestedHandler(3)
+  m.SUT.videoStateChangeHandler("buffering")
+  m.SUT.videoStateChangeHandler("playing")
+  ' THEN
+  result = []
+  for i = 0 To m.SUT._eventQueue.count() - 1 Step 1
+    result.push(m.SUT._eventQueue[i].event)
+  end for
+  return m._ourAssert(result, ["playing"])
 End Function

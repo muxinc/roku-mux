@@ -27,6 +27,10 @@ Function TestSuite__ViewRobustness() as Object
   this.addTest("ViewRobustness [10] Internally Started", TestCase__MuxAnalytics_ViewRobustness_internal_start_10, ViewRobustness_SetUp)
   this.addTest("ViewRobustness [10] Internally Ended", TestCase__MuxAnalytics_ViewRobustness_internal_end_1)
   this.addTest("ViewRobustness cumulative playing time excludes startup and rebuffer", TestCase__MuxAnalytics_ViewRobustness_playing_time_excludes_startup_and_rebuffer)
+  this.addTest("ViewRobustness rebuffer duration grows only while a rebuffer is open", TestCase__MuxAnalytics_ViewRobustness_rebuffer_duration_only_while_rebuffering)
+  this.addTest("ViewRobustness no rebuffer fields without a rebuffer", TestCase__MuxAnalytics_ViewRobustness_no_rebuffer_fields_without_rebuffer)
+  this.addTest("ViewRobustness rebuffer fields after a manual rebuffer", TestCase__MuxAnalytics_ViewRobustness_rebuffer_fields_after_manual_rebuffer)
+  this.addTest("ViewRobustness player_init_time keeps epoch ms precision", TestCase__MuxAnalytics_ViewRobustness_player_init_time_precision)
 
   return this
 End Function
@@ -348,3 +352,59 @@ Function TestCase__MuxAnalytics_ViewRobustness_playing_time_excludes_startup_and
   return m.assertEqual(12000, m.SUT._cumulativePlayingTime)
 End Function
 
+
+Function TestCase__MuxAnalytics_ViewRobustness_rebuffer_duration_only_while_rebuffering() as String
+  timer = FakeTimer()
+  timer.duration = 0.25
+  m.SUT.init(m.fakeAppInfo, m.fakeAppConfig, m.fakeCustomerConfig, m.fakeTimer, timer, FakePort())
+  m.SUT._viewRebufferDuration = 0
+  m.SUT._viewWatchTime = 10000
+  m.SUT._Flag_atLeastOnePlayEventForContent = true
+  m.SUT.video_state = "buffering"
+
+  m.SUT._setBufferingMetrics()
+  if m.SUT._viewRebufferDuration <> 0
+    return m.assertEqual(0, m.SUT._viewRebufferDuration)
+  end if
+
+  m.SUT._Flag_RebufferingStarted = true
+  m.SUT._setBufferingMetrics()
+  return m.assertEqual(250, Int(m.SUT._viewRebufferDuration))
+End Function
+
+Function TestCase__MuxAnalytics_ViewRobustness_no_rebuffer_fields_without_rebuffer() as String
+  m.SUT.init(m.fakeAppInfo, m.fakeAppConfig, m.fakeCustomerConfig, m.fakeTimer, m.fakeTimer, FakePort())
+  m.SUT._viewRebufferCount = 0
+  m.SUT._viewRebufferDuration = 0
+
+  props = m.SUT._getDynamicProperties()
+  result = m.assertInvalid(props.view_rebuffer_count)
+  if result <> "" then return result
+  return m.assertInvalid(props.view_rebuffer_duration)
+End Function
+
+Function TestCase__MuxAnalytics_ViewRobustness_rebuffer_fields_after_manual_rebuffer() as String
+  m.SUT.init(m.fakeAppInfo, m.fakeAppConfig, m.fakeCustomerConfig, m.fakeTimer, m.fakeTimer, FakePort())
+  m.SUT._viewRebufferCount = 0
+  m.SUT._viewRebufferDuration = 0
+
+  m.SUT.rebufferStartHandler()
+  m.SUT.rebufferEndHandler()
+  props = m.SUT._getDynamicProperties()
+  result = m.assertEqual(1, props.view_rebuffer_count)
+  if result <> "" then return result
+  return m.assertEqual(0, props.view_rebuffer_duration)
+End Function
+
+Function TestCase__MuxAnalytics_ViewRobustness_player_init_time_precision() as String
+  m.SUT.init(m.fakeAppInfo, m.fakeAppConfig, m.fakeCustomerConfig, m.fakeTimer, m.fakeTimer, FakePort())
+  epochMs = 1765900800123&
+  expected = 0.0# + epochMs
+  result = m.assertEqual(expected, m.SUT._toEpochMs("1765900800123"))
+  if result <> "" then return result
+  result = m.assertEqual(expected, m.SUT._toEpochMs(expected))
+  if result <> "" then return result
+  result = m.assertEqual(expected, m.SUT._toEpochMs(epochMs))
+  if result <> "" then return result
+  return m.assertInvalid(m.SUT._toEpochMs("not a number"))
+End Function
