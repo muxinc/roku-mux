@@ -161,8 +161,8 @@ function runBeaconLoop()
 
   running = true
   while running
-    exitMsg = wait(10, m.exitPort)
-    httpMsg = wait(10, m.httpPort)
+    exitMsg = m.exitPort.GetMessage()
+    httpMsg = m.httpPort.GetMessage()
     msg = wait(30, m.messagePort)
     if exitMsg <> Invalid
       data = exitMsg.getData()
@@ -251,8 +251,12 @@ function runBeaconLoop()
   _unobserveAllFields()
 
   if m.top.exitType = "soft"
-    while NOT m.mxa.isQueueEmpty()
+    flush = CreateObject("roTimespan")
+    while (NOT m.mxa.isQueueEmpty() OR m.mxa._Flag_beaconRequestInProgress) AND flush.TotalMilliseconds() < 5000
       m.mxa.LIGHT_THE_BEACONS()
+      httpMsg = wait(50, m.httpPort)
+      if httpMsg <> Invalid then m.mxa._handleHttpEvent(httpMsg)
+      m.mxa._retryBeacon()
     end while
   end if
 
@@ -623,6 +627,7 @@ function muxAnalytics() as Object
     m._Flag_atLeastOnePlayEventForContent = false
     m._Flag_RebufferingStarted = false
     m._Flag_isSeeking = false
+    m._Flag_seekRequested = false
     m._Flag_lastReportedPosition = 0
     m._Flag_FailedAdsErrorSet = false
     m._Flag_useSSAI = false
@@ -773,6 +778,9 @@ function muxAnalytics() as Object
     "mute": [
       "_checkTextTrackState",
     ],
+    "seek": [
+      "_seekRequestedHandler",
+    ],
     "state": [
       "videoStateChangeHandler",
       "_checkTextTrackState",
@@ -818,6 +826,10 @@ function muxAnalytics() as Object
         m[handler](value)
       end for
     end if
+  end sub
+
+  prototype._seekRequestedHandler = sub(value as Dynamic)
+    m._Flag_seekRequested = true
   end sub
 
   prototype.videoPositionChangeHandler = sub(position as Double)
@@ -870,7 +882,7 @@ function muxAnalytics() as Object
       ' Bail out if we aren't supposed to track automatic rebuffer events
       if not m._Flag_automaticRebufferTracking then return
 
-      if m._Flag_atLeastOnePlayEventForContent = true
+      if m._Flag_atLeastOnePlayEventForContent = true AND m._Flag_isSeeking <> true AND m._Flag_seekRequested <> true
         m._addEventToQueue(m._createEvent("rebufferstart"))
         m._Flag_RebufferingStarted = true
         if m._viewRebufferCount <> Invalid
@@ -886,6 +898,7 @@ function muxAnalytics() as Object
 
       m._addEventToQueue(m._createEvent("pause"))
     else if videoState = "playing"
+      m._Flag_seekRequested = false
       m._videoProperties = m._getVideoProperties(m.video)
 
       if m._Flag_lastVideoState = "buffering" and m._Flag_automaticRebufferTracking
@@ -1481,10 +1494,19 @@ function muxAnalytics() as Object
 
   prototype.rebufferStartHandler = sub()
     m._addEventToQueue(m._createEvent("rebufferstart"))
+    if m._Flag_RebufferingStarted = true then return
+    m._Flag_RebufferingStarted = true
+    if m._viewRebufferCount <> Invalid
+      m._viewRebufferCount++
+      if m._viewWatchTime <> Invalid AND m._viewWatchTime > 0
+        m._viewRebufferFrequency! = m._viewRebufferCount / m._viewWatchTime
+      end if
+    end if
   end sub
 
   prototype.rebufferEndHandler = sub()
     m._addEventToQueue(m._createEvent("rebufferend"))
+    m._Flag_RebufferingStarted = false
   end sub
 
   prototype.playbackModeHandler = sub(playbackMode as Object)
@@ -2034,9 +2056,20 @@ function muxAnalytics() as Object
     m._cumulativePlayingTime = m._contentPlaybackTime + m._totalAdWatchTime
   end sub
 
+  prototype._toEpochMs = function(value as Dynamic) as Dynamic
+    valueType = Type(value)
+    if valueType = "roString" OR valueType = "String"
+      value = ParseJson(value.Trim())
+      valueType = Type(value)
+    end if
+    if valueType = "roInt" OR valueType = "roInteger" OR valueType = "Integer" OR valueType = "roLongInteger" OR valueType = "LongInteger" OR valueType = "roFloat" OR valueType = "Float" OR valueType = "roDouble" OR valueType = "Double"
+      return 0# + value
+    end if
+    return Invalid
+  end function
+
   prototype._setBufferingMetrics = sub()
-    if m.video_state <> "buffering" then return
-    if m._Flag_atLeastOnePlayEventForContent <> true then return
+    if m._Flag_RebufferingStarted <> true then return
     if m._viewRebufferDuration = Invalid then return
 
     m._viewRebufferDuration = m._viewRebufferDuration + (m.pollTimer.duration * 1000)
@@ -2215,6 +2248,8 @@ function muxAnalytics() as Object
       m._Flag_lastReportedPosition = 0
       m._Flag_atLeastOnePlayEventForContent = false
       m._Flag_isSeeking = false
+      m._Flag_RebufferingStarted = false
+      m._Flag_seekRequested = false
       date = m._getDateTime()
       m._viewStartTimestamp = 0# + date.AsSeconds() * 1000.0#  + date.GetMilliseconds()
 
@@ -2596,17 +2631,17 @@ function muxAnalytics() as Object
     if m._viewWatchTime <> Invalid AND m._viewWatchTime <> 0
       props.view_watch_time = Int(m._viewWatchTime)
     end if
-    if m._viewRebufferCount <> Invalid
+    if m._viewRebufferCount <> Invalid AND m._viewRebufferCount > 0
       props.view_rebuffer_count = Int(m._viewRebufferCount)
-    end if
-    if m._viewRebufferDuration <> Invalid
-      props.view_rebuffer_duration = Int(m._viewRebufferDuration)
-    end if
-    if m._viewRebufferPercentage <> Invalid
-      props.view_rebuffer_percentage = m._viewRebufferPercentage
-    end if
-    if m._viewRebufferFrequency! <> Invalid
-      props.view_rebuffer_frequency = m._viewRebufferFrequency!
+      if m._viewRebufferDuration <> Invalid
+        props.view_rebuffer_duration = Int(m._viewRebufferDuration)
+      end if
+      if m._viewRebufferPercentage <> Invalid
+        props.view_rebuffer_percentage = m._viewRebufferPercentage
+      end if
+      if m._viewRebufferFrequency! <> Invalid
+        props.view_rebuffer_frequency = m._viewRebufferFrequency!
+      end if
     end if
     if m._viewSeekCount <> Invalid
       props.view_seek_count = Int(m._viewSeekCount)
@@ -2668,12 +2703,7 @@ function muxAnalytics() as Object
       props.video_playback_range = m._stringifiedPlaybackRanges(m._playbackRanges)
     end if
     if m._configProperties <> Invalid AND m._configProperties.player_init_time <> Invalid
-      playerInitTime = Invalid
-      if Type(m._configProperties.player_init_time) = "roString"
-        playerInitTime = Val(m._configProperties.player_init_time)
-      else if Type(m._configProperties.player_init_time) = "roFloat"
-        playerInitTime = m._configProperties.player_init_time
-      end if
+      playerInitTime = m._toEpochMs(m._configProperties.player_init_time)
 
       if playerInitTime <> Invalid
         if playerInitTime > 0
